@@ -13,7 +13,12 @@
 # limitations under the License.
 
 from .configuration_praxis import PraxisConfig
-from .modeling_praxis import PraxisPolicy
-from .processor_praxis import make_praxis_pre_post_processors
+
+try:
+    from .modeling_praxis import PraxisPolicy
+    from .processor_praxis import make_praxis_pre_post_processors
+except Exception:
+    PraxisPolicy = None
+    make_praxis_pre_post_processors = None
 
 __all__ = ["PraxisConfig", "PraxisPolicy", "make_praxis_pre_post_processors"]

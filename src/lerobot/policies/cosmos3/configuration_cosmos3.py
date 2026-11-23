@@ -44,6 +44,15 @@ if TYPE_CHECKING or _transformers_available:
         Qwen3VLVisionConfig,
     )
     from transformers.models.siglip2.configuration_siglip2 import Siglip2VisionConfig
+
+    def _strict_config(cls):
+        # Transformers 5.3 configs are not dataclasses, so huggingface_hub's
+        # @strict rejects them. Keep the class usable and still apply @strict
+        # when a newer transformers release makes the parent a dataclass.
+        try:
+            return strict(cls)
+        except Exception:
+            return cls
 else:
     PretrainedConfig = object
     Qwen3VLConfig = object
@@ -51,7 +60,7 @@ else:
     Qwen3VLVisionConfig = object
     Siglip2VisionConfig = object
 
-    def strict(cls):
+    def _strict_config(cls):
         return cls
 
 
@@ -76,14 +85,14 @@ SUPPORTED_MODES = ("wam",)
 RESOLUTION_TIER_LIMITS = (("256", 256), ("480", 640), ("720", 960))
 
 
-@strict
+@_strict_config
 class Qwen3VLMoTVisionConfig(Qwen3VLVisionConfig):
     """Qwen3-VL vision config of the Cosmos3 MoT backbone, defaults from ``nvidia/Cosmos3-Nano``."""
 
     out_hidden_size: int = 4096
 
 
-@strict
+@_strict_config
 class Qwen3VLMoTTextConfig(Qwen3VLTextConfig):
     """
     Qwen3-VL text config of the Cosmos3 MoT backbone (Cosmos3 Nano and Super). The fields set here are the
@@ -113,14 +122,14 @@ class Qwen3VLMoTTextConfig(Qwen3VLTextConfig):
             )
 
 
-@strict
+@_strict_config
 class Qwen3VLMoTConfig(Qwen3VLConfig):
     """Config of the Qwen3-VL MoT backbone (Cosmos3 Nano and Super), defaults from ``nvidia/Cosmos3-Nano``."""
 
     sub_configs_defaults = {"vision_config": Qwen3VLMoTVisionConfig, "text_config": Qwen3VLMoTTextConfig}
 
 
-@strict
+@_strict_config
 class Nemotron3DenseVLMoTTextConfig(PretrainedConfig):
     """Text config of the Nemotron 3 Dense VL MoT backbone, defaults from ``nvidia/Cosmos3-Edge``."""
 
@@ -164,7 +173,7 @@ class Nemotron3DenseVLMoTTextConfig(PretrainedConfig):
             )
 
 
-@strict
+@_strict_config
 class Nemotron3DenseVLVisionConfig(Siglip2VisionConfig):
     """SigLIP2 vision config of the Nemotron 3 Dense VL backbone, defaults from ``nvidia/Cosmos3-Edge``."""
 
@@ -178,7 +187,7 @@ class Nemotron3DenseVLVisionConfig(Siglip2VisionConfig):
     spatial_merge_size: int = 2
 
 
-@strict
+@_strict_config
 class Nemotron3DenseVLProjectorConfig(PretrainedConfig):
     """Patch merger config of the Nemotron 3 Dense VL backbone, defaults from ``nvidia/Cosmos3-Edge``."""
 
@@ -192,7 +201,7 @@ class Nemotron3DenseVLProjectorConfig(PretrainedConfig):
     use_postshuffle_norm: bool = False
 
 
-@strict
+@_strict_config
 class Nemotron3DenseVLMoTConfig(PretrainedConfig):
     """Config of the Nemotron 3 Dense VL MoT backbone (Cosmos3 Edge), defaults from ``nvidia/Cosmos3-Edge``."""
 

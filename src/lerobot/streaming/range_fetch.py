@@ -24,7 +24,12 @@ from uuid import uuid4
 
 import fsspec
 from huggingface_hub import HfApi, HfFileSystem, constants
-from huggingface_hub.utils import hf_raise_for_status, httpx
+
+try:
+    from huggingface_hub.utils import hf_raise_for_status, httpx
+except ImportError:  # huggingface_hub 1.29 does not re-export httpx
+    import httpx
+    from huggingface_hub.utils import hf_raise_for_status
 
 from .location import LocationKind, StorageLocation
 
