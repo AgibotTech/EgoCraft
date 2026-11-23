@@ -1,9 +1,27 @@
 #!/usr/bin/env python
 
+# Copyright 2026 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Qwen3.5-VL with a layerwise flow-matching action head.
+
+One training job selects one hand, the gripper or the Wuji hand. Quantile
+normalization runs inside the policy, after that hand is packed onto the 52-d canvas.
+"""
+
 from __future__ import annotations
 
 import logging
-import sys
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -13,8 +31,11 @@ import torch
 from numpy.typing import DTypeLike
 from torch import Tensor
 
-from lerobot.policies.pretrained import PreTrainedPolicy
+from lerobot.configs import PreTrainedConfig
+from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
+from lerobot.utils.import_utils import require_package
 
+from ..pretrained import PreTrainedPolicy
 from .configuration_ego_qwen import EgoQwenConfig
 
 logger = logging.getLogger(__name__)
@@ -23,24 +44,11 @@ _CHECKPOINT_PREFIXES = (
     "_task_model._backbone.",
     "module._task_model._backbone.",
 )
-_CAMERA_KEYS = (
-    "observation.images.top_head",
-    "observation.images.hand_left",
-    "observation.images.hand_right",
-)
+_TOP_HEAD = f"{OBS_IMAGES}.top_head"
+_HAND_LEFT = f"{OBS_IMAGES}.hand_left"
+_HAND_RIGHT = f"{OBS_IMAGES}.hand_right"
+_CAMERA_KEYS = (_TOP_HEAD, _HAND_LEFT, _HAND_RIGHT)
 _GOAL_CAMERA_PREFERENCE = ("base_0_rgb", "top_head")
-
-
-def ensure_forge_importable() -> None:
-    try:
-        import forge_universal  # noqa: F401
-    except ImportError:
-        forge_src = Path(__file__).resolve().parents[5] / "forge" / "src"
-        if not (forge_src / "forge_universal").is_dir():
-            raise ImportError(
-                f"forge_universal is not importable and was not found at {forge_src}."
-            ) from None
-        sys.path.insert(0, str(forge_src))
 
 
 def _as_numpy(value: Any) -> np.ndarray:
@@ -101,11 +109,11 @@ def stack_vector(samples: list[dict], key: str, dtype: DTypeLike) -> torch.Tenso
     return torch.from_numpy(np.stack([np.asarray(sample[key], dtype=dtype) for sample in samples]))
 
 
-class EgoQwenForgeAdapter:
-    """Per-sample Forge transforms for one hand.
+class EgoQwenBatchAdapter:
+    """Per-sample transforms for one hand.
 
-    Reindex, the head-frame adapter, resize, pad, the layout mask and quantile
-    normalization stay in Forge. This only unpacks the LeRobot batch and calls them.
+    Unpacks the LeRobot batch, then runs reindex, the head-frame adapter, resize,
+    color jitter, pad, the layout mask, and quantile normalization.
     """
 
     def __init__(self, config: Any):
@@ -136,15 +144,14 @@ class EgoQwenForgeAdapter:
             return cached
         if not self.config.norm_stats_path:
             raise ValueError("EgoQwen requires --policy.norm_stats_path.")
-        ensure_forge_importable()
-        from forge_universal.data.dataset.g2_lerobot import split_camera_goals
-        from forge_universal.data.pack52 import adapter_for, valid_action_mask
-        from forge_universal.data.transform import pi_transforms as transforms
+        from lerobot.policies.ego_qwen.vendor.data.pack52 import adapter_for, valid_action_mask
+        from lerobot.policies.ego_qwen.vendor.data.transform import pi_transforms as transforms
+        from lerobot.policies.ego_qwen.vendor.goals import split_camera_goals
 
         height, width = self.config.image_resolution
 
         robot_type = self.config.robot_type
-        forge_kind = self.config.forge_kind
+        pack_kind = self.config.pack_kind
 
         def force_robot_type(data: dict) -> dict:
             data["robot_type"] = robot_type
@@ -178,25 +185,25 @@ class EgoQwenForgeAdapter:
             transforms.RepackTransform(
                 {
                     "images": {
-                        "top_head": "observation.images.top_head",
-                        "hand_left": "observation.images.hand_left",
-                        "hand_right": "observation.images.hand_right",
+                        "top_head": _TOP_HEAD,
+                        "hand_left": _HAND_LEFT,
+                        "hand_right": _HAND_RIGHT,
                     },
-                    "state": "observation.state",
-                    "actions": "action",
+                    "state": OBS_STATE,
+                    "actions": ACTION,
                     "prompt": "prompt",
                     "robot_type": "robot_type",
                 }
             ),
             drop_future_wrists,
             split_head_goal,
-            adapter_for(forge_kind),
+            adapter_for(pack_kind),
             transforms.ResizeImages(height, width),
         ]
         if training:
-            # Same step as the Forge SFT: current cameras only, after resize and
-            # before the 52-d pad. Defaults are brightness/contrast/saturation 0.2.
-            from forge_universal.data.s_color_jitter import SFTColorJitterImages
+            # Current cameras only, after resize and before the 52-d pad.
+            # Defaults are brightness/contrast/saturation 0.2.
+            from lerobot.policies.ego_qwen.vendor.data.s_color_jitter import SFTColorJitterImages
 
             steps.append(SFTColorJitterImages())
         steps.append(
@@ -208,7 +215,7 @@ class EgoQwenForgeAdapter:
         if with_actions:
             steps.append(
                 transforms.AddActionMaskByRobotType(
-                    robot_type_to_layout_mask={robot_type: list(valid_action_mask(forge_kind))},
+                    robot_type_to_layout_mask={robot_type: list(valid_action_mask(pack_kind))},
                     oracle_action_mask=False,
                 )
             )
@@ -223,8 +230,8 @@ class EgoQwenForgeAdapter:
 
     def samples_from_batch(self, batch: dict[str, Any], *, training: bool) -> list[dict]:
         images = {key: batch[key] for key in _CAMERA_KEYS}
-        state = batch["observation.state"]
-        action = batch.get("action")
+        state = batch[OBS_STATE]
+        action = batch.get(ACTION)
         batch_size = int(state.shape[0])
         has_actions = isinstance(action, torch.Tensor)
         if training and not has_actions:
@@ -232,7 +239,7 @@ class EgoQwenForgeAdapter:
         pipeline = self._pipeline(has_actions, training=training)
         prepared: list[dict] = []
         for index in range(batch_size):
-            top = _camera_frame(images["observation.images.top_head"], index)
+            top = _camera_frame(images[_TOP_HEAD], index)
             if training and (top.ndim != 4 or top.shape[0] < 2):
                 raise ValueError(
                     "Training needs the current and future top_head frames. "
@@ -240,19 +247,15 @@ class EgoQwenForgeAdapter:
                     "and the dataset must be 30 fps."
                 )
             sample = {
-                "observation.images.top_head": top,
-                "observation.images.hand_left": _first_time(
-                    _camera_frame(images["observation.images.hand_left"], index)
-                ),
-                "observation.images.hand_right": _first_time(
-                    _camera_frame(images["observation.images.hand_right"], index)
-                ),
-                "observation.state": _as_numpy(state[index]),
+                _TOP_HEAD: top,
+                _HAND_LEFT: _first_time(_camera_frame(images[_HAND_LEFT], index)),
+                _HAND_RIGHT: _first_time(_camera_frame(images[_HAND_RIGHT], index)),
+                OBS_STATE: _as_numpy(state[index]),
                 "prompt": _prompt_at(batch, index),
                 "robot_type": self.config.robot_type,
             }
             if isinstance(action, torch.Tensor):
-                sample["action"] = _as_numpy(action[index])
+                sample[ACTION] = _as_numpy(action[index])
             for step in pipeline:
                 sample = step(sample)
             if training and "goal_image" not in sample:
@@ -262,31 +265,43 @@ class EgoQwenForgeAdapter:
 
 
 class EgoQwenPolicy(PreTrainedPolicy):
-    """LeRobot wrapper around Forge ``Qwen_PI`` for one G2 hand.
+    """Qwen3.5-VL plus a layerwise flow-matching action head, for one G2 hand.
 
-    ``forward`` builds the same ``qwen_inputs`` / padded quantile actions / goal pixels
-    the Forge task consumes, then returns that task's action loss plus the weighted
-    goal-image loss. The Forge checkpoint is a task-model safetensors file, not a
-    LeRobot ``config.json`` repo, so it is loaded here instead of through
-    ``from_pretrained``.
+    ``forward`` builds ``qwen_inputs``, padded quantile actions, and goal pixels,
+    then returns the action loss plus the weighted goal-image loss. The initialization
+    file is a task-model safetensors directory, not a LeRobot ``config.json`` repo,
+    so it is loaded here instead of through ``from_pretrained``.
     """
 
     config_class = EgoQwenConfig
     name = "egoqwen"
+    # Repeated blocks inside Qwen3.5-VL and the layerwise action DiT.
+    _fsdp_wrap_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock", "BasicTransformerBlock"]
 
-    def __init__(self, config: EgoQwenConfig, **kwargs: Any):
+    def __init__(
+        self,
+        config: EgoQwenConfig,
+        dataset_stats: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ):
+        """
+        Args:
+            config: Policy configuration class instance.
+        """
+        del dataset_stats
         kwargs.pop("load_init_checkpoint", None)
+        require_package("transformers", extra="egoqwen")
+        require_package("omegaconf", extra="egoqwen")
         super().__init__(config)
         config.validate_features()
         self.config = config
-        ensure_forge_importable()
-        from forge_universal.model.base_model.qwen3_starvla.qwen_pi import Qwen_PI
+        from lerobot.policies.ego_qwen.vendor.model.base_model.qwen3_starvla.qwen_pi import Qwen_PI
 
         self.model = Qwen_PI(config=self._framework_config())
         self._enable_checkpointing()
         if config.init_checkpoint:
-            self._load_forge_checkpoint(config.init_checkpoint)
-        self.adapter = EgoQwenForgeAdapter(config)
+            self._load_init_checkpoint(config.init_checkpoint)
+        self.adapter = EgoQwenBatchAdapter(config)
         self._unnormalize: Any = None
         self.reset()
 
@@ -307,9 +322,7 @@ class EgoQwenPolicy(PreTrainedPolicy):
         strict: bool = False,
         **kwargs,
     ):
-        """Load a LeRobot checkpoint without also reading the Forge init weights."""
-        from lerobot.configs.policies import PreTrainedConfig
-
+        """Load a LeRobot checkpoint without also reading the initialization weights."""
         if config is None:
             config = PreTrainedConfig.from_pretrained(
                 pretrained_name_or_path=pretrained_name_or_path,
@@ -345,12 +358,86 @@ class EgoQwenPolicy(PreTrainedPolicy):
         policy.config.init_checkpoint = saved
         return policy
 
+    def reset(self) -> None:
+        """Clear the action queue at the start of an episode."""
+        self._action_queue: deque[Tensor] = deque([], maxlen=self.config.n_action_steps)
+
+    def get_optim_params(self) -> list[dict[str, Any]]:
+        """Return VLM and action-expert groups with their learning-rate multipliers."""
+        from lerobot.policies.ego_qwen.vendor.optim_groups import _build_starvla_optim_groups
+
+        groups = _build_starvla_optim_groups(
+            self.model,
+            lr_mult_vlm=0.4,
+            lr_mult_action=4.0,
+            decay_mult_vlm=0.0,
+            decay_mult_action=1.0,
+            action_no_decay_split=True,
+        )
+        base_lr = self.config.optimizer_lr
+        weight_decay = self.config.optimizer_weight_decay
+        return [
+            {
+                "params": group["params"],
+                "lr": base_lr * float(group["lr_mult"]),
+                "weight_decay": weight_decay * float(group["decay_mult"]),
+            }
+            for group in groups
+        ]
+
+    def forward(self, batch: dict[str, Tensor], reduction: str = "mean") -> tuple[Tensor, dict | None]:
+        """Compute the training loss.
+
+        ``reduction="none"`` is not available: the action expert returns one scalar.
+        """
+        if reduction not in {"mean", "none"}:
+            raise ValueError(f"Unsupported loss reduction: {reduction!r}")
+        if reduction == "none":
+            raise NotImplementedError("EgoQwen returns a scalar training loss.")
+        if self.training and "qwen_inputs" not in batch:
+            model_batch = self._training_batch(batch)
+        elif "qwen_inputs" in batch:
+            model_batch = batch
+        else:
+            raise KeyError("EgoQwen eval forward expects samples built by predict_action_chunk, not forward.")
+        output = self.model(model_batch)
+        loss = output["action_loss"]
+        logs = {"action_loss": _scalar(output["action_loss"])}
+        image_loss = output.get("img_loss")
+        if image_loss is not None:
+            weight = float(self.model.config.framework.action_model.img_loss_weight)
+            loss = loss + weight * image_loss
+            logs["img_loss"] = _scalar(image_loss)
+        dropout = output.get("state_dropout_fraction")
+        if dropout is not None:
+            logs["state_dropout_fraction"] = _scalar(dropout)
+        return loss, logs
+
+    @torch.no_grad()
+    def predict_action_chunk(self, batch: dict[str, Tensor], *, noise: Tensor | None = None) -> Tensor:
+        """Return the unnormalized action chunk, shaped ``(B, chunk_size, 52)``."""
+        del noise
+        samples = self.adapter.samples_from_batch(batch, training=False)
+        examples = [_predict_example(sample) for sample in samples]
+        normalized = self.model.predict_action(examples)["normalized_actions"]
+        actions = self._unnormalize_actions(normalized)
+        return torch.from_numpy(np.ascontiguousarray(actions)).to(device=self._device(), dtype=torch.float32)
+
+    @torch.no_grad()
+    def select_action(self, batch: dict[str, Tensor], *, noise: Tensor | None = None) -> Tensor:
+        """Return the next action, shaped ``(B, 52)``."""
+        self.eval()
+        if len(self._action_queue) == 0:
+            actions = self.predict_action_chunk(batch, noise=noise)[:, : self.config.n_action_steps]
+            self._action_queue.extend(actions.transpose(0, 1))
+        return self._action_queue.popleft()
+
     def _framework_config(self):
-        from forge_universal.data.pack52 import valid_action_mask
         from omegaconf import OmegaConf
 
-        # Same graph as forge_universal.training.geniesim_s4.build_model_config, then the
-        # qwenA SFT overrides. Built here so training does not import the Forge trainer.
+        from lerobot.policies.ego_qwen.vendor.data.pack52 import valid_action_mask
+
+        # Qwen3.5-VL plus the layerwise action expert, with the qwenA SFT overrides.
         gripper_mask = list(valid_action_mask("90d"))
         wuji_mask = list(valid_action_mask("wuji"))
         robot_ids = {
@@ -462,7 +549,7 @@ class EgoQwenPolicy(PreTrainedPolicy):
         if dit is not None:
             dit.gradient_checkpointing = True
 
-    def _load_forge_checkpoint(self, directory: str) -> None:
+    def _load_init_checkpoint(self, directory: str) -> None:
         path = Path(directory)
         if path.is_dir():
             path = path / "model.safetensors"
@@ -475,56 +562,11 @@ class EgoQwenPolicy(PreTrainedPolicy):
         incompatible = self.model.load_state_dict(stripped, strict=False)
         if incompatible.missing_keys or incompatible.unexpected_keys:
             raise RuntimeError(
-                "Forge checkpoint does not match Qwen_PI. "
+                "Initialization checkpoint does not match Qwen_PI. "
                 f"missing={incompatible.missing_keys[:12]} "
                 f"unexpected={incompatible.unexpected_keys[:12]}"
             )
-        logger.info("Loaded Forge init weights from %s (%d tensors).", path, len(stripped))
-
-    def get_optim_params(self) -> list[dict[str, Any]]:
-        from forge_universal.model.task.qwen3_starvla_task_flow import _build_starvla_optim_groups
-
-        groups = _build_starvla_optim_groups(
-            self.model,
-            lr_mult_vlm=0.4,
-            lr_mult_action=4.0,
-            decay_mult_vlm=0.0,
-            decay_mult_action=1.0,
-            action_no_decay_split=True,
-        )
-        base_lr = self.config.optimizer_lr
-        weight_decay = self.config.optimizer_weight_decay
-        return [
-            {
-                "params": group["params"],
-                "lr": base_lr * float(group["lr_mult"]),
-                "weight_decay": weight_decay * float(group["decay_mult"]),
-            }
-            for group in groups
-        ]
-
-    def reset(self) -> None:
-        self._action_queue: deque[Tensor] = deque([], maxlen=self.config.n_action_steps)
-
-    def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict | None]:
-        if self.training and "qwen_inputs" not in batch:
-            model_batch = self._training_batch(batch)
-        elif "qwen_inputs" in batch:
-            model_batch = batch
-        else:
-            raise KeyError("EgoQwen eval forward expects samples built by predict_action_chunk, not forward.")
-        output = self.model(model_batch)
-        loss = output["action_loss"]
-        logs = {"action_loss": _scalar(output["action_loss"])}
-        image_loss = output.get("img_loss")
-        if image_loss is not None:
-            weight = float(self.model.config.framework.action_model.img_loss_weight)
-            loss = loss + weight * image_loss
-            logs["img_loss"] = _scalar(image_loss)
-        dropout = output.get("state_dropout_fraction")
-        if dropout is not None:
-            logs["state_dropout_fraction"] = _scalar(dropout)
-        return loss, logs
+        logger.info("Loaded initialization weights from %s (%d tensors).", path, len(stripped))
 
     def _training_batch(self, batch: dict[str, Tensor]) -> dict[str, Any]:
         samples = self.adapter.samples_from_batch(batch, training=True)
@@ -553,27 +595,10 @@ class EgoQwenPolicy(PreTrainedPolicy):
             robot_types=[str(sample["robot_type"]) for sample in samples],
         )
 
-    @torch.no_grad()
-    def predict_action_chunk(self, batch: dict[str, Tensor], **kwargs) -> Tensor:
-        del kwargs
-        samples = self.adapter.samples_from_batch(batch, training=False)
-        examples = [_predict_example(sample) for sample in samples]
-        normalized = self.model.predict_action(examples)["normalized_actions"]
-        actions = self._unnormalize_actions(normalized)
-        return torch.from_numpy(np.ascontiguousarray(actions)).to(device=self._device(), dtype=torch.float32)
-
-    @torch.no_grad()
-    def select_action(self, batch: dict[str, Tensor], **kwargs) -> Tensor:
-        self.eval()
-        if len(self._action_queue) == 0:
-            actions = self.predict_action_chunk(batch, **kwargs)[:, : self.config.n_action_steps]
-            self._action_queue.extend(actions.transpose(0, 1))
-        return self._action_queue.popleft()
-
     def _unnormalize_actions(self, normalized: np.ndarray) -> np.ndarray:
         if self._unnormalize is None:
-            from forge_universal.data.transform.pi_transforms import Unnormalize
-            from forge_universal.utils.pi_utils import normalize as pi_normalize
+            from lerobot.policies.ego_qwen.vendor.data.transform.pi_transforms import Unnormalize
+            from lerobot.policies.ego_qwen.vendor.utils.pi_utils import normalize as pi_normalize
 
             if not self.config.norm_stats_path:
                 raise ValueError("EgoQwen requires --policy.norm_stats_path.")

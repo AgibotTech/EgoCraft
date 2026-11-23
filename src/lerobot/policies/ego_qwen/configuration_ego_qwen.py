@@ -1,21 +1,36 @@
 #!/usr/bin/env python
 
+# Copyright 2026 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 # Placeholder name. Replace EgoQwen / egoqwen uniformly at submission time.
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
 
-from lerobot.configs.policies import PreTrainedConfig
-from lerobot.configs.types import NormalizationMode
-from lerobot.optim.optimizers import AdamWConfig
-from lerobot.optim.schedulers import CosineDecayWithWarmupSchedulerConfig
+from lerobot.configs import NormalizationMode, PreTrainedConfig
+from lerobot.optim import AdamWConfig, CosineDecayWithWarmupSchedulerConfig
+from lerobot.utils.constants import OBS_IMAGES, OBS_STATE
 
 DEFAULT_IMAGE_SIZE = 448
 
 # One training job selects one hand. Both hands share the 52-d head-frame canvas.
-# Forge's pack name for the 1-DoF gripper is "90d"; that name stays inside the adapter.
+# The gripper's internal pack id is "90d"; callers select it with embodiment="gripper".
 _HANDS = {
-    "gripper": {"forge_kind": "90d", "robot_type": "g2a"},
-    "wuji": {"forge_kind": "wuji", "robot_type": "g2a_wuji"},
+    "gripper": {"pack_kind": "90d", "robot_type": "g2a"},
+    "wuji": {"pack_kind": "wuji", "robot_type": "g2a_wuji"},
 }
 
 
@@ -28,6 +43,14 @@ class EgoQwenConfig(PreTrainedConfig):
     state and action onto the 52-d canvas. LeRobot's own normalizer stays IDENTITY.
     ``embodiment`` selects the gripper or the Wuji hand. One job trains one hand.
     The dataset task string is the language prompt.
+
+    Args:
+        n_obs_steps: Number of observation steps.
+        chunk_size: Action prediction horizon, in frames.
+        n_action_steps: Number of action steps to execute.
+        max_state_dim: State width after padding.
+        max_action_dim: Action width after padding.
+        embodiment: ``gripper`` or ``wuji``.
     """
 
     qwen_model_name: str = "/mnt/huangyan/models/Qwen/Qwen3.5-VL-4B-Instruct"
@@ -50,9 +73,9 @@ class EgoQwenConfig(PreTrainedConfig):
     # "ffn" checkpoints the action-expert feed-forward. "blocks" checkpoints whole blocks.
     checkpoint_mode: str = "ffn"
 
-    # Forge quantile stats, applied after padding. Empty until the train command sets it.
+    # Quantile stats, applied after padding. Empty until the train command sets it.
     norm_stats_path: str = ""
-    # Forge task-model safetensors, loaded in the policy. Not a LeRobot pretrained_path.
+    # Task-model safetensors, loaded in the policy. Not a LeRobot pretrained_path.
     init_checkpoint: str = ""
 
     normalization_mapping: dict[str, NormalizationMode] = field(
@@ -93,13 +116,13 @@ class EgoQwenConfig(PreTrainedConfig):
             raise ValueError(f"embodiment must be one of {sorted(_HANDS)}, got {self.embodiment!r}.")
 
     @property
-    def forge_kind(self) -> str:
-        """Pack name understood by Forge. The gripper's pack name is ``90d``."""
-        return _HANDS[self.embodiment]["forge_kind"]
+    def pack_kind(self) -> str:
+        """Internal layout id for this hand. The gripper's id is ``90d``."""
+        return _HANDS[self.embodiment]["pack_kind"]
 
     @property
     def robot_type(self) -> str:
-        """Robot-type string Forge uses for this hand's mask and norm stats."""
+        """Robot-type string used for this hand's mask and norm stats."""
         return _HANDS[self.embodiment]["robot_type"]
 
     def set_dataset_feature_metadata(self, features: dict[str, Any]) -> None:
@@ -110,10 +133,10 @@ class EgoQwenConfig(PreTrainedConfig):
         if not self.input_features:
             return
         required = (
-            "observation.images.top_head",
-            "observation.images.hand_left",
-            "observation.images.hand_right",
-            "observation.state",
+            f"{OBS_IMAGES}.top_head",
+            f"{OBS_IMAGES}.hand_left",
+            f"{OBS_IMAGES}.hand_right",
+            OBS_STATE,
         )
         missing = [key for key in required if key not in self.input_features]
         if missing:

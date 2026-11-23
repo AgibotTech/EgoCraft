@@ -103,6 +103,8 @@
     title: WALL-OSS
   - local: wall_oss_05
     title: Wall-OSS-0.5
+  - local: ego_qwen
+    title: EgoQwen
   - local: dm05
     title: DM05
   - local: cosmos3

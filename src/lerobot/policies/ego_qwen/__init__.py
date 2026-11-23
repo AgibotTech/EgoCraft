@@ -1,1 +1,26 @@
-"""EgoQwen policy package. Modeling is loaded lazily by the policy factory."""
+#!/usr/bin/env python
+
+# Copyright 2026 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""EgoQwen policy package.
+
+The factory loads modeling lazily. This re-export is for callers.
+"""
+
+from .configuration_ego_qwen import EgoQwenConfig
+from .modeling_ego_qwen import EgoQwenPolicy
+from .processor_ego_qwen import make_egoqwen_pre_post_processors
+
+__all__ = ["EgoQwenConfig", "EgoQwenPolicy", "make_egoqwen_pre_post_processors"]
