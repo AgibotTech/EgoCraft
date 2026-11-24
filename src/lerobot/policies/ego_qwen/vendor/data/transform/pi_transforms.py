@@ -209,6 +209,7 @@ def _forward_action_is_pad(out: DataDict, flat_item: dict[str, Any]) -> None:
             return
 
 
+@dataclasses.dataclass(frozen=True)
 class Normalize(DataTransformFn):
     norm_stats: at.PyTree[NormStats] | None
     # If true, will use quantile normalization. Otherwise, normal z-score normalization will be used.
@@ -581,6 +582,9 @@ class AddActionMaskByRobotType(DataTransformFn):
             layout_mask, target_dim, axis=-1, value=0
         ).astype(bool)
         return data
+
+
+@dataclasses.dataclass(frozen=True)
 class PadStatesAndActions(DataTransformFn):
     """Zero-pads states and actions to their respective model dimensions."""
 

@@ -133,8 +133,8 @@ class EgoQwenBatchAdapter:
                     "make_policy can attach it."
                 )
             fps = getattr(meta, "fps", None)
-            if fps is not None and fps != 30:
-                raise ValueError(f"EgoQwen expects 30 fps, got {fps}.")
+            if fps is not None and fps != self.config.dataset_fps:
+                raise ValueError(f"EgoQwen embodiment {self.config.embodiment} expects {self.config.dataset_fps} fps, got {fps}.")
             self._features = features
         return self._features
 
@@ -144,7 +144,12 @@ class EgoQwenBatchAdapter:
             return cached
         if not self.config.norm_stats_path:
             raise ValueError("EgoQwen requires --policy.norm_stats_path.")
-        from lerobot.policies.ego_qwen.vendor.data.pack52 import adapter_for, valid_action_mask
+        from lerobot.policies.ego_qwen.vendor.data.pack52 import (
+            AlohaHeadEefInputs,
+            adapter_for,
+            aloha_eef_mask,
+            valid_action_mask,
+        )
         from lerobot.policies.ego_qwen.vendor.data.transform import pi_transforms as transforms
         from lerobot.policies.ego_qwen.vendor.goals import split_camera_goals
 
@@ -152,6 +157,12 @@ class EgoQwenBatchAdapter:
 
         robot_type = self.config.robot_type
         pack_kind = self.config.pack_kind
+        head, left, right = self.config.cameras
+        camera_keys = {
+            "top_head": f"{OBS_IMAGES}.{head}",
+            "hand_left": f"{OBS_IMAGES}.{left}",
+            "hand_right": f"{OBS_IMAGES}.{right}",
+        }
 
         def force_robot_type(data: dict) -> dict:
             data["robot_type"] = robot_type
@@ -179,27 +190,27 @@ class EgoQwenBatchAdapter:
                 data["goal_image"] = {"top_head": data["goal_image"]["top_head"]}
             return data
 
-        steps: list = [
-            transforms.ReindexStatesAndActions([self._dataset_features()]),
-            force_robot_type,
-            transforms.RepackTransform(
-                {
-                    "images": {
-                        "top_head": _TOP_HEAD,
-                        "hand_left": _HAND_LEFT,
-                        "hand_right": _HAND_RIGHT,
-                    },
-                    "state": OBS_STATE,
-                    "actions": ACTION,
-                    "prompt": "prompt",
-                    "robot_type": "robot_type",
-                }
-            ),
-            drop_future_wrists,
-            split_head_goal,
-            adapter_for(pack_kind),
-            transforms.ResizeImages(height, width),
-        ]
+        steps: list = []
+        if pack_kind != "aloha_head_eef":
+            steps.append(transforms.ReindexStatesAndActions([self._dataset_features()]))
+        steps.extend(
+            [
+                force_robot_type,
+                transforms.RepackTransform(
+                    {
+                        "images": camera_keys,
+                        "state": OBS_STATE,
+                        "actions": ACTION,
+                        "prompt": "prompt",
+                        "robot_type": "robot_type",
+                    }
+                ),
+                drop_future_wrists,
+                split_head_goal,
+                AlohaHeadEefInputs() if pack_kind == "aloha_head_eef" else adapter_for(pack_kind),
+                transforms.ResizeImages(height, width),
+            ]
+        )
         if training:
             # Current cameras only, after resize and before the 52-d pad.
             # Defaults are brightness/contrast/saturation 0.2.
@@ -215,7 +226,11 @@ class EgoQwenBatchAdapter:
         if with_actions:
             steps.append(
                 transforms.AddActionMaskByRobotType(
-                    robot_type_to_layout_mask={robot_type: list(valid_action_mask(pack_kind))},
+                    robot_type_to_layout_mask={
+                        robot_type: list(
+                            aloha_eef_mask() if pack_kind == "aloha_head_eef" else valid_action_mask(pack_kind)
+                        )
+                    },
                     oracle_action_mask=False,
                 )
             )
@@ -229,9 +244,12 @@ class EgoQwenBatchAdapter:
         return steps
 
     def samples_from_batch(self, batch: dict[str, Any], *, training: bool) -> list[dict]:
-        images = {key: batch[key] for key in _CAMERA_KEYS}
+        head, left, right = (f"{OBS_IMAGES}.{name}" for name in self.config.cameras)
+        camera_keys = (head, left, right)
+        images = {key: batch[key] for key in camera_keys}
         state = batch[OBS_STATE]
         action = batch.get(ACTION)
+        action_is_pad = batch.get("action_is_pad")
         batch_size = int(state.shape[0])
         has_actions = isinstance(action, torch.Tensor)
         if training and not has_actions:
@@ -239,23 +257,24 @@ class EgoQwenBatchAdapter:
         pipeline = self._pipeline(has_actions, training=training)
         prepared: list[dict] = []
         for index in range(batch_size):
-            top = _camera_frame(images[_TOP_HEAD], index)
+            top = _camera_frame(images[head], index)
             if training and (top.ndim != 4 or top.shape[0] < 2):
                 raise ValueError(
-                    "Training needs the current and future top_head frames. "
-                    f"Got shape {top.shape}. image_observation_delta_indices must be [0, chunk_size] "
-                    "and the dataset must be 30 fps."
+                    "Training needs the current and future head frames. "
+                    f"Got shape {top.shape}. image_observation_delta_indices must be [0, chunk_size]."
                 )
             sample = {
-                _TOP_HEAD: top,
-                _HAND_LEFT: _first_time(_camera_frame(images[_HAND_LEFT], index)),
-                _HAND_RIGHT: _first_time(_camera_frame(images[_HAND_RIGHT], index)),
+                head: top,
+                left: _first_time(_camera_frame(images[left], index)),
+                right: _first_time(_camera_frame(images[right], index)),
                 OBS_STATE: _as_numpy(state[index]),
                 "prompt": _prompt_at(batch, index),
                 "robot_type": self.config.robot_type,
             }
             if isinstance(action, torch.Tensor):
                 sample[ACTION] = _as_numpy(action[index])
+            if action_is_pad is not None:
+                sample["action_is_pad"] = _as_numpy(action_is_pad[index])
             for step in pipeline:
                 sample = step(sample)
             if training and "goal_image" not in sample:
@@ -435,11 +454,12 @@ class EgoQwenPolicy(PreTrainedPolicy):
     def _framework_config(self):
         from omegaconf import OmegaConf
 
-        from lerobot.policies.ego_qwen.vendor.data.pack52 import valid_action_mask
+        from lerobot.policies.ego_qwen.vendor.data.pack52 import aloha_eef_mask, valid_action_mask
 
         # Qwen3.5-VL plus the layerwise action expert, with the qwenA SFT overrides.
         gripper_mask = list(valid_action_mask("90d"))
         wuji_mask = list(valid_action_mask("wuji"))
+        robotwin_mask = list(aloha_eef_mask())
         robot_ids = {
             "HumanEgoDex": 0,
             "Franka": 1,
@@ -466,6 +486,7 @@ class EgoQwenPolicy(PreTrainedPolicy):
             "g2a": gripper_mask,
             "g2a_sim": gripper_mask,
             "g2a_wuji": wuji_mask,
+            "agilex_sim": robotwin_mask,
         }
         tokens = 588 if self.config.use_wrist_dino else 196
         cfg = OmegaConf.create(

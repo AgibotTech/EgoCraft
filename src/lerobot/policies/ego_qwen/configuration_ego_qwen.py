@@ -26,11 +26,28 @@ from lerobot.utils.constants import OBS_IMAGES, OBS_STATE
 
 DEFAULT_IMAGE_SIZE = 448
 
-# One training job selects one hand. Both hands share the 52-d head-frame canvas.
+# One training job selects one embodiment. Hands share the 52-d head-frame canvas.
 # The gripper's internal pack id is "90d"; callers select it with embodiment="gripper".
+# RoboTwin uses the recorded head-frame end-effector, not the G2 kinematics.
 _HANDS = {
-    "gripper": {"pack_kind": "90d", "robot_type": "g2a"},
-    "wuji": {"pack_kind": "wuji", "robot_type": "g2a_wuji"},
+    "gripper": {
+        "pack_kind": "90d",
+        "robot_type": "g2a",
+        "fps": 30,
+        "cameras": ("top_head", "hand_left", "hand_right"),
+    },
+    "wuji": {
+        "pack_kind": "wuji",
+        "robot_type": "g2a_wuji",
+        "fps": 30,
+        "cameras": ("top_head", "hand_left", "hand_right"),
+    },
+    "robotwin": {
+        "pack_kind": "aloha_head_eef",
+        "robot_type": "agilex_sim",
+        "fps": 15,
+        "cameras": ("cam_high", "cam_left_wrist", "cam_right_wrist"),
+    },
 }
 
 
@@ -41,7 +58,7 @@ class EgoQwenConfig(PreTrainedConfig):
 
     Quantile normalization happens inside the policy, after the hand adapter pads
     state and action onto the 52-d canvas. LeRobot's own normalizer stays IDENTITY.
-    ``embodiment`` selects the gripper or the Wuji hand. One job trains one hand.
+    ``embodiment`` selects the gripper, the Wuji hand, or RoboTwin. One job trains one embodiment.
     The dataset task string is the language prompt.
 
     Args:
@@ -50,7 +67,7 @@ class EgoQwenConfig(PreTrainedConfig):
         n_action_steps: Number of action steps to execute.
         max_state_dim: State width after padding.
         max_action_dim: Action width after padding.
-        embodiment: ``gripper`` or ``wuji``.
+        embodiment: ``gripper``, ``wuji``, or ``robotwin``.
     """
 
     qwen_model_name: str = "/mnt/huangyan/models/Qwen/Qwen3.5-VL-4B-Instruct"
@@ -66,6 +83,7 @@ class EgoQwenConfig(PreTrainedConfig):
 
     image_resolution: tuple[int, int] = (DEFAULT_IMAGE_SIZE, DEFAULT_IMAGE_SIZE)
     # "gripper" is the 1-DoF gripper. "wuji" is the 20-DoF Wuji hand.
+    # "robotwin" is the Aloha head-frame end-effector layout.
     embodiment: str = "gripper"
     attn_implementation: str = "flash_attention_2"
     use_wrist_dino: bool = False
@@ -122,8 +140,18 @@ class EgoQwenConfig(PreTrainedConfig):
 
     @property
     def robot_type(self) -> str:
-        """Robot-type string used for this hand's mask and norm stats."""
+        """Robot-type string used for this embodiment's mask and norm stats."""
         return _HANDS[self.embodiment]["robot_type"]
+
+    @property
+    def dataset_fps(self) -> int:
+        """Frame rate this embodiment's dataset is stored at."""
+        return _HANDS[self.embodiment]["fps"]
+
+    @property
+    def cameras(self) -> tuple[str, str, str]:
+        """Dataset camera names: head, left wrist, right wrist."""
+        return _HANDS[self.embodiment]["cameras"]
 
     def set_dataset_feature_metadata(self, features: dict[str, Any]) -> None:
         """Stash the raw dataset feature spec. `make_policy` calls this; it is not saved."""
@@ -132,12 +160,7 @@ class EgoQwenConfig(PreTrainedConfig):
     def validate_features(self) -> None:
         if not self.input_features:
             return
-        required = (
-            f"{OBS_IMAGES}.top_head",
-            f"{OBS_IMAGES}.hand_left",
-            f"{OBS_IMAGES}.hand_right",
-            OBS_STATE,
-        )
+        required = (*(f"{OBS_IMAGES}.{name}" for name in self.cameras), OBS_STATE)
         missing = [key for key in required if key not in self.input_features]
         if missing:
             raise ValueError(f"EgoQwen is missing dataset features: {missing}")
@@ -168,7 +191,8 @@ class EgoQwenConfig(PreTrainedConfig):
 
     @property
     def image_observation_delta_indices(self) -> list[int]:
-        # Current frame, plus the head goal one chunk ahead. At 30 fps that goal is +1.0s.
+        # Current frame, plus the head goal one chunk ahead.
+        # At 30 fps that goal is +1.0s. RoboTwin is stored at 15 fps, so the same 30 frames are +2.0s.
         # LeRobot applies this list to every camera. The policy keeps the future head
         # and drops the future wrist frames.
         return [0, self.chunk_size]
