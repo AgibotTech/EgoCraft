@@ -1,0 +1,8 @@
+# CI is disabled for this internal repository.
+workflow:
+  rules:
+    - when: never
+
+# Keep a valid job definition; workflow rules prevent it from running.
+ci_disabled:
+  script: 'true'
