@@ -24,6 +24,8 @@ from lerobot.configs import NormalizationMode, PreTrainedConfig
 from lerobot.optim import AdamWConfig, CosineDecayWithWarmupSchedulerConfig
 from lerobot.utils.constants import OBS_IMAGES, OBS_STATE
 
+from .scheduler_ego_qwen import EgoQwenOptimizerClockSchedulerConfig
+
 DEFAULT_IMAGE_SIZE = 448
 
 # One training job selects one embodiment. Hands share the 52-d head-frame canvas.
@@ -42,6 +44,12 @@ _HANDS = {
         "fps": 30,
         "cameras": ("top_head", "hand_left", "hand_right"),
     },
+    "robocasa365": {
+        "pack_kind": "robocasa365",
+        "robot_type": "robocasa365",
+        "fps": 20,
+        "cameras": ("robot0_agentview_left", "robot0_eye_in_hand", "robot0_agentview_right"),
+    },
     "robotwin": {
         "pack_kind": "aloha_head_eef",
         "robot_type": "agilex_sim",
@@ -58,7 +66,7 @@ class EgoQwenConfig(PreTrainedConfig):
 
     Quantile normalization happens inside the policy, after the hand adapter pads
     state and action onto the 52-d canvas. LeRobot's own normalizer stays IDENTITY.
-    ``embodiment`` selects the gripper, the Wuji hand, or RoboTwin. One job trains one embodiment.
+    ``embodiment`` selects the gripper, Wuji hand, RoboTwin, or RoboCasa365. One job trains one embodiment.
     The dataset task string is the language prompt.
 
     Args:
@@ -67,7 +75,7 @@ class EgoQwenConfig(PreTrainedConfig):
         n_action_steps: Number of action steps to execute.
         max_state_dim: State width after padding.
         max_action_dim: Action width after padding.
-        embodiment: ``gripper``, ``wuji``, or ``robotwin``.
+        embodiment: ``gripper``, ``wuji``, ``robotwin``, or ``robocasa365``.
     """
 
     qwen_model_name: str = "/mnt/huangyan/models/Qwen/Qwen3.5-VL-4B-Instruct"
@@ -88,6 +96,14 @@ class EgoQwenConfig(PreTrainedConfig):
     attn_implementation: str = "flash_attention_2"
     use_wrist_dino: bool = False
     state_dropout_prob: float = 0.5
+    use_goal_image_flow: bool = True
+    gradient_checkpointing: bool = True
+    uniform_weight_decay: bool = False
+    observation_history_offsets: tuple[int, ...] = (0,)
+    num_inference_steps: int = 4
+    # Opt-in frozen atomic/composite roots, concatenated without rewriting data.
+    robocasa365_dataset_roots: tuple[str, ...] = ()
+    scheduler_accumulation_steps: int = 1
     # "ffn" checkpoints the action-expert feed-forward. "blocks" checkpoints whole blocks.
     checkpoint_mode: str = "ffn"
 
@@ -112,14 +128,28 @@ class EgoQwenConfig(PreTrainedConfig):
     optimizer_grad_clip_norm: float = 1.0
     optimizer_fused: bool = False
 
-    # Scheduler settings, counted in trainer micro-steps.
-    # These auto-scale when --steps is shorter than scheduler_decay_steps.
+    # Scheduler settings: RoboCasa365 uses optimizer steps; other embodiments use microsteps.
+    # Only the standard cosine preset rescales for short runs.
     scheduler_warmup_steps: int = 2_000
     scheduler_decay_steps: int = 20_000
     scheduler_decay_lr: float = 1e-6
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        offsets = self.observation_history_offsets
+        if (
+            not offsets
+            or offsets[-1] != 0
+            or any(isinstance(x, bool) or not isinstance(x, int) or x > 0 for x in offsets)
+            or any(a >= b for a, b in zip(offsets, offsets[1:], strict=False))
+        ):
+            raise ValueError("observation_history_offsets must increase strictly and end at zero.")
+        if self.embodiment == "robocasa365" and (
+            self.use_goal_image_flow or self.max_state_dim != 52 or self.max_action_dim != 52
+        ):
+            raise ValueError("RoboCasa365 requires action-only training on the 52D canvas.")
+        if min(self.num_inference_steps, self.scheduler_accumulation_steps, self.n_action_steps) < 1:
+            raise ValueError("Inference, accumulation and execution counts must be positive.")
         if self.n_action_steps > self.chunk_size:
             raise ValueError(
                 f"n_action_steps ({self.n_action_steps}) cannot be greater than chunk_size ({self.chunk_size})"
@@ -177,7 +207,14 @@ class EgoQwenConfig(PreTrainedConfig):
             fused=self.optimizer_fused,
         )
 
-    def get_scheduler_preset(self) -> CosineDecayWithWarmupSchedulerConfig:
+    def get_scheduler_preset(self):
+        if self.embodiment == "robocasa365":
+            return EgoQwenOptimizerClockSchedulerConfig(
+                num_warmup_steps=self.scheduler_warmup_steps,
+                num_decay_steps=self.scheduler_decay_steps,
+                accumulation_steps=self.scheduler_accumulation_steps,
+                min_lr_ratio=0.1,
+            )
         return CosineDecayWithWarmupSchedulerConfig(
             peak_lr=self.optimizer_lr,
             decay_lr=self.scheduler_decay_lr,
@@ -191,6 +228,8 @@ class EgoQwenConfig(PreTrainedConfig):
 
     @property
     def image_observation_delta_indices(self) -> list[int]:
+        if not self.use_goal_image_flow:
+            return list(self.observation_history_offsets)
         # Current frame, plus the head goal one chunk ahead.
         # At 30 fps that goal is +1.0s. RoboTwin is stored at 15 fps, so the same 30 frames are +2.0s.
         # LeRobot applies this list to every camera. The policy keeps the future head
@@ -204,3 +243,26 @@ class EgoQwenConfig(PreTrainedConfig):
     @property
     def reward_delta_indices(self) -> None:
         return None
+
+
+def robocasa365_config(**overrides) -> EgoQwenConfig:
+    """The RoboCasa365 history4 recipe (optimizer-step schedule)."""
+    settings = {
+        "embodiment": "robocasa365",
+        "push_to_hub": False,
+        "n_obs_steps": 4,
+        "observation_history_offsets": (-6, -4, -2, 0),
+        "use_goal_image_flow": False,
+        "gradient_checkpointing": False,
+        "attn_implementation": "sdpa",
+        "state_dropout_prob": 0.0,
+        "uniform_weight_decay": True,
+        "optimizer_weight_decay": 1e-8,
+        "n_action_steps": 15,
+        "num_inference_steps": 4,
+        "scheduler_warmup_steps": 1000,
+        "scheduler_decay_steps": 100000,
+        "scheduler_accumulation_steps": 2,
+    }
+    settings.update(overrides)
+    return EgoQwenConfig(**settings)

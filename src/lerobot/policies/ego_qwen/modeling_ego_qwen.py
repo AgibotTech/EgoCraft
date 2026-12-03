@@ -134,7 +134,9 @@ class EgoQwenBatchAdapter:
                 )
             fps = getattr(meta, "fps", None)
             if fps is not None and fps != self.config.dataset_fps:
-                raise ValueError(f"EgoQwen embodiment {self.config.embodiment} expects {self.config.dataset_fps} fps, got {fps}.")
+                raise ValueError(
+                    f"EgoQwen embodiment {self.config.embodiment} expects {self.config.dataset_fps} fps, got {fps}."
+                )
             self._features = features
         return self._features
 
@@ -228,7 +230,9 @@ class EgoQwenBatchAdapter:
                 transforms.AddActionMaskByRobotType(
                     robot_type_to_layout_mask={
                         robot_type: list(
-                            aloha_eef_mask() if pack_kind == "aloha_head_eef" else valid_action_mask(pack_kind)
+                            aloha_eef_mask()
+                            if pack_kind == "aloha_head_eef"
+                            else valid_action_mask(pack_kind)
                         )
                     },
                     oracle_action_mask=False,
@@ -244,6 +248,10 @@ class EgoQwenBatchAdapter:
         return steps
 
     def samples_from_batch(self, batch: dict[str, Any], *, training: bool) -> list[dict]:
+        if self.config.embodiment == "robocasa365":
+            from .robocasa365 import samples_from_batch
+
+            return samples_from_batch(self.config, batch, training=training)
         head, left, right = (f"{OBS_IMAGES}.{name}" for name in self.config.cameras)
         camera_keys = (head, left, right)
         images = {key: batch[key] for key in camera_keys}
@@ -389,9 +397,9 @@ class EgoQwenPolicy(PreTrainedPolicy):
             self.model,
             lr_mult_vlm=0.4,
             lr_mult_action=4.0,
-            decay_mult_vlm=0.0,
+            decay_mult_vlm=1.0 if self.config.uniform_weight_decay else 0.0,
             decay_mult_action=1.0,
-            action_no_decay_split=True,
+            action_no_decay_split=not self.config.uniform_weight_decay,
         )
         base_lr = self.config.optimizer_lr
         weight_decay = self.config.optimizer_weight_decay
@@ -443,6 +451,17 @@ class EgoQwenPolicy(PreTrainedPolicy):
         return torch.from_numpy(np.ascontiguousarray(actions)).to(device=self._device(), dtype=torch.float32)
 
     @torch.no_grad()
+    def predict_native_action_chunk(self, batch: dict[str, Tensor], *, base_mode_gate: bool = True) -> Tensor:
+        """RoboCasa365 native12 commands after inverse quantiles and discretization."""
+        if self.config.embodiment != "robocasa365":
+            raise ValueError("Native12 output requires embodiment=robocasa365.")
+        from .robocasa365 import native_actions
+
+        packed = self.predict_action_chunk(batch).cpu().numpy()
+        commands = native_actions(packed, base_mode_gate=base_mode_gate)
+        return torch.from_numpy(commands).to(self._device())
+
+    @torch.no_grad()
     def select_action(self, batch: dict[str, Tensor], *, noise: Tensor | None = None) -> Tensor:
         """Return the next action, shaped ``(B, 52)``."""
         self.eval()
@@ -488,6 +507,11 @@ class EgoQwenPolicy(PreTrainedPolicy):
             "g2a_wuji": wuji_mask,
             "agilex_sim": robotwin_mask,
         }
+        if self.config.embodiment == "robocasa365":
+            from .robocasa365 import action_mask
+
+            robot_ids["robocasa365"] = 10
+            masks["robocasa365"] = action_mask().tolist()
         tokens = 588 if self.config.use_wrist_dino else 196
         cfg = OmegaConf.create(
             {
@@ -502,7 +526,7 @@ class EgoQwenPolicy(PreTrainedPolicy):
                         "vl_downsample_dim": 1280,
                         "freeze_vlm": False,
                         "freeze_vit": False,
-                        "gradient_checkpointing": True,
+                        "gradient_checkpointing": self.config.gradient_checkpointing,
                     },
                     "action_model": {
                         "action_dim": self.config.max_action_dim,
@@ -518,33 +542,33 @@ class EgoQwenPolicy(PreTrainedPolicy):
                         "noise_beta_beta": 1.0,
                         "noise_s": 0.999,
                         "num_timestep_buckets": 1000,
-                        "num_inference_timesteps": 4,
+                        "num_inference_timesteps": self.config.num_inference_steps,
                         "use_embodiment_tokens": False,
                         "tokens_per_embodiment": 1,
                         "use_embodiment_learnable_tokens": False,
                         "use_future_vision_tokens": False,
-                        "use_goal_img_flow": True,
+                        "use_goal_img_flow": self.config.use_goal_image_flow,
                         "use_action_learnable_tokens": True,
                         "use_state_learnable_tokens": True,
                         "layerwise_final_norm": False,
                         "goal_img_vlm_dim": 2560,
                         "goal_img_stats_path": "",
-                        "img_loss_weight": 1.0,
-                        "target_encoder": "dinov3",
+                        "img_loss_weight": 1.0 if self.config.use_goal_image_flow else 0.0,
+                        "target_encoder": "dinov3" if self.config.use_goal_image_flow else "qwen_self",
                         "target_encoder_path": self.config.dino_model_name,
                         "target_encoder_image_size": 224,
                         "target_encoder_pool": 1,
                         "target_encoder_dim": 384,
                         "target_flow_space": "native",
                         "target_standardize": False,
-                        "num_embodiments": 9,
+                        "num_embodiments": 11 if self.config.embodiment == "robocasa365" else 9,
                         "robot_type_to_id": robot_ids,
                         "robot_type_to_action_mask": masks,
                         "use_wrist_dino": self.config.use_wrist_dino,
                         "dropout_wrist_dino": self.config.use_wrist_dino,
                         "wrist_dino_dropout_prob": 0.5,
                         "compact_wrist_dino": True,
-                        "share_diffusion_conditioning": True,
+                        "share_diffusion_conditioning": self.config.embodiment != "robocasa365",
                         "checkpoint_mode": self.config.checkpoint_mode,
                         "diffusion_model_cfg": {
                             "dropout": 0.2,
@@ -563,6 +587,8 @@ class EgoQwenPolicy(PreTrainedPolicy):
         return cfg
 
     def _enable_checkpointing(self) -> None:
+        if not self.config.gradient_checkpointing:
+            return
         vlm = self.model.qwen_vl_interface.model
         if hasattr(vlm, "gradient_checkpointing_enable"):
             vlm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -580,6 +606,25 @@ class EgoQwenPolicy(PreTrainedPolicy):
 
         raw = load_file(str(path))
         stripped = {_strip_checkpoint_key(key): value for key, value in raw.items()}
+        if self.config.embodiment == "robocasa365" and not self.config.use_goal_image_flow:
+            # S5 initialization has a DINO encoder and four goal-flow parameters.
+            # Only these known, unused vision weights may be dropped. The action
+            # and VLM tensors still load strictly, as does the final 1373-tensor model.
+            unused = {
+                key
+                for key in stripped
+                if key.startswith("_target_encoder.")
+                or key
+                in {
+                    "action_model.img_in_proj.weight",
+                    "action_model.img_in_proj.bias",
+                    "action_model.img_out_proj.weight",
+                    "action_model.img_out_proj.bias",
+                }
+            }
+            if unused:
+                logger.info("Dropping %d unused S5 goal-image tensors.", len(unused))
+                stripped = {key: value for key, value in stripped.items() if key not in unused}
         incompatible = self.model.load_state_dict(stripped, strict=False)
         if incompatible.missing_keys or incompatible.unexpected_keys:
             raise RuntimeError(
@@ -593,13 +638,15 @@ class EgoQwenPolicy(PreTrainedPolicy):
         samples = self.adapter.samples_from_batch(batch, training=True)
         device = self._device()
         qwen_inputs = self._qwen_inputs(samples)
-        return {
+        result = {
             "qwen_inputs": qwen_inputs,
             "actions": stack_vector(samples, "actions", np.float32).to(device),
             "action_mask": stack_vector(samples, "action_mask", bool).to(device),
             "state": stack_vector(samples, "state", np.float32).to(device),
-            "goal_pixel_values": goal_pixel_values(samples).to(device),
         }
+        if self.config.use_goal_image_flow:
+            result["goal_pixel_values"] = goal_pixel_values(samples).to(device)
+        return result
 
     def _qwen_inputs(self, samples: list[dict]) -> dict[str, Tensor]:
         images: list[list] = []
@@ -624,7 +671,7 @@ class EgoQwenPolicy(PreTrainedPolicy):
             if not self.config.norm_stats_path:
                 raise ValueError("EgoQwen requires --policy.norm_stats_path.")
             self._unnormalize = Unnormalize(
-                pi_normalize.load(self.config.norm_stats_path), use_quantiles=True
+                {"actions": pi_normalize.load(self.config.norm_stats_path)["actions"]}, use_quantiles=True
             )
         restored = self._unnormalize({"actions": np.asarray(normalized, dtype=np.float32)})
         return np.asarray(restored["actions"], dtype=np.float32)
