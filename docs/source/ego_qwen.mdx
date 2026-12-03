@@ -7,12 +7,17 @@ the quantile statistics all live in this policy package.
 
 LeRobot provides EgoQwen through the `egoqwen` policy type. `EgoQwen` and
 `egoqwen` are placeholder names. Replace them together before submission.
+The Qwen3.5-VL backbone is `transformers.Qwen3_5ForConditionalGeneration`;
+this package subclasses it and does not carry a copy of the Qwen modeling file.
 
 <Tip>
 
-One `lerobot-train` job is one hand. Set `--policy.embodiment=gripper` for the
-1-DoF gripper, or `--policy.embodiment=wuji` for the 20-DoF Wuji hand. Both use
-the same head-frame adapter and the same 52-d canvas. Wrist DINO stays off.
+One `lerobot-train` job is one embodiment. `gripper` is the 1-DoF gripper and
+`wuji` is the 20-DoF Wuji hand. Both use the head-frame adapter, the 52-d
+canvas, and the frozen DINOv3 goal encoder. `robotwin` uses the recorded
+Aloha head-frame end-effector. `robocasa365` is action-only: goal-image flow
+and DINO stay off. Its recipe is
+[EgoQwen RoboCasa365](./ego_qwen_robocasa365).
 
 </Tip>
 
@@ -207,7 +212,7 @@ the single-GPU check.
 | `dino_model_name` | local DINOv3 ViT-S/16 directory | Frozen goal encoder |
 | `chunk_size` | `30` | Actions predicted per chunk. At 30 fps this is one second |
 | `n_action_steps` | `30` | Actions executed before replanning |
-| `embodiment` | `gripper` | `gripper` or `wuji`. One job trains one hand |
+| `embodiment` | `gripper` | `gripper`, `wuji`, `robotwin`, or `robocasa365` |
 | `max_state_dim` | `52` | State width after the head-frame pad |
 | `max_action_dim` | `52` | Action width after the head-frame pad |
 | `image_resolution` | `(448, 448)` | Qwen image size |
@@ -237,6 +242,7 @@ runtime.
 
 ## References
 
+- RoboCasa365 recipe: [EgoQwen RoboCasa365](./ego_qwen_robocasa365)
 - SFT dataset: `/mnt/huangyan/datasets/ego_atomic/task_203983_dataset_902680`
 - Train split: `/mnt/public/zhaoyang/bread_203962_train/qwen_abc/splits/task_203983.json`
 - Quantile stats: `/mnt/public/zhaoyang/bread_203962_train/qwen_abc/norm_stats/task_203983`

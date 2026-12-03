@@ -1,15 +1,14 @@
 # Copyright 2025 starVLA community. All rights reserved.
-# Verbatim copy from starVLA/model/modules/vlm/QWen3_5.py
-# Only changes: replaced starVLA.training.trainer_utils logger with stdlib
-# logging, and dropped the __main__ debug block — same adaptations applied to
-# qwen3_vl_interface.py.
+# The Qwen3.5-VL stack comes from transformers. This module only subclasses that
+# class for EgoQwen's autocast and keeps the processor wrapper. Checkpoint keys
+# stay under ``qwen_vl_interface.model.*``.
 
-import contextlib
 import logging
+import os
 
 import torch
 import torch.nn as nn
-from transformers import AutoProcessor
+from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
 from lerobot.policies.ego_qwen.vendor.data.qwen35_cpu_inputs import (
@@ -18,18 +17,34 @@ from lerobot.policies.ego_qwen.vendor.data.qwen35_cpu_inputs import (
     Qwen35CPUInputBuilder,
 )
 from lerobot.policies.ego_qwen.vendor.utils import fine_profile
-
-with contextlib.suppress(ImportError):  # pragma: no cover
-    from transformers import Qwen3_5ForConditionalGeneration
+from lerobot.utils.import_utils import require_package
 
 logger = logging.getLogger(__name__)
 
 
+class Qwen35VLBackbone(Qwen3_5ForConditionalGeneration):
+    """Qwen3.5-VL from transformers, with EgoQwen's training autocast.
+
+    No Qwen modeling file is copied into this repository. The interface stores
+    this module as ``model``, so S5 checkpoints still match
+    ``qwen_vl_interface.model.*``.
+    """
+
+    def forward(self, **kwargs) -> CausalLMOutputWithPast:
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            return super().forward(**kwargs)
+
+    def generate(self, **kwargs):
+        with torch.autocast("cuda", dtype=torch.float16):
+            return super().generate(**kwargs)
+
+
 class _QWen3_5_VL_Interface(nn.Module, Qwen35CPUInputBuilder):
-    """Lightweight wrapper around Qwen3.5-VL (Qwen3_5ForConditionalGeneration)."""
+    """Processor wrapper around :class:`Qwen35VLBackbone`."""
 
     def __init__(self, config: dict | None = None, **kwargs):
         super().__init__()
+        require_package("transformers", extra="egoqwen")
 
         qwenvl_config = config.framework.get("qwenvl", {})
         model_id = qwenvl_config.get("base_vlm", "Qwen/Qwen3.5-VL-4B-Instruct")
@@ -42,7 +57,7 @@ class _QWen3_5_VL_Interface(nn.Module, Qwen35CPUInputBuilder):
                 print("[WARNING] flash_attn not installed, falling back to sdpa")
                 attn_implementation = "sdpa"
 
-        model = Qwen3_5ForConditionalGeneration.from_pretrained(
+        model = Qwen35VLBackbone.from_pretrained(
             model_id,
             attn_implementation=attn_implementation,
             torch_dtype=torch.bfloat16,
@@ -52,10 +67,8 @@ class _QWen3_5_VL_Interface(nn.Module, Qwen35CPUInputBuilder):
 
         # Cap max_pixels to bound vision-token count and prevent OOM / NCCL hangs
         # Override via config.framework.qwenvl.max_pixels or env QWEN_MAX_PIXELS.
-        import os as _os
-
         _cfg_max_pixels = int(qwenvl_config.get("max_pixels", 0) or 0)
-        _env_max_pixels = int(_os.environ.get("QWEN_MAX_PIXELS", 0) or 0)
+        _env_max_pixels = int(os.environ.get("QWEN_MAX_PIXELS", 0) or 0)
         _max_pixels = _env_max_pixels or _cfg_max_pixels or (1024 * 1024)
         processor.image_processor.max_pixels = _max_pixels
         logger.info(
@@ -100,26 +113,11 @@ class _QWen3_5_VL_Interface(nn.Module, Qwen35CPUInputBuilder):
                 _ACTION_TOKEN_MIN,
             )
 
-    def forward(
-        self,
-        **kwargs,
-    ) -> CausalLMOutputWithPast:
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            outputs = self.model(
-                **kwargs,
-            )
+    def forward(self, **kwargs) -> CausalLMOutputWithPast:
+        return self.model(**kwargs)
 
-        return outputs
-
-    def generate(
-        self,
-        **kwargs,
-    ):
-        with torch.autocast("cuda", dtype=torch.float16):
-            generation_output = self.model.generate(
-                **kwargs,
-            )
-        return generation_output
+    def generate(self, **kwargs):
+        return self.model.generate(**kwargs)
 
     def make_cpu_input_builder(self):
         """Snapshot the configured processor without capturing model weights."""

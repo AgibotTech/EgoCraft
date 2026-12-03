@@ -1,4 +1,10 @@
-# EgoQwen: RoboCasa365 S5-50k / history4 recipe
+# EgoQwen RoboCasa365
+
+This page is the RoboCasa365 training recipe for [EgoQwen](./ego_qwen).
+Models and datasets stay on our storage. The Qwen3.5-VL backbone is
+`Qwen35VLBackbone`, a subclass of the transformers class
+`Qwen3_5ForConditionalGeneration`. Initialization checkpoints still load under
+`qwen_vl_interface.model.*`.
 
 This is an opt-in reproduction of the RoboCasa365 recipe whose original
 step-150000 checkpoint scored 1447/2500 (57.88%). Reusing that checkpoint for

@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Derived from starVLA/model/modules/action_model/flow_matching_head/cross_attention_dit.py
+# Action-expert DiT. Qwen's own blocks stay in transformers. Attention and
+# feed-forward here are the diffusers modules, not a copied Qwen modeling file.
+# Derived from starVLA/model/modules/action_model/flow_matching_head/cross_attention_dit.py.
 
 
 import torch

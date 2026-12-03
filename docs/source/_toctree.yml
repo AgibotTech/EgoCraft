@@ -105,6 +105,8 @@
     title: Wall-OSS-0.5
   - local: ego_qwen
     title: EgoQwen
+  - local: ego_qwen_robocasa365
+    title: EgoQwen RoboCasa365
   - local: dm05
     title: DM05
   - local: cosmos3

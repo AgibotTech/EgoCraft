@@ -60,7 +60,7 @@ IGNORE_INDEX = -100
 
 
 def _build_qwen_vl_interface(config):
-    """Build the Qwen3.5-VL wrapper."""
+    """Build the Qwen3.5-VL wrapper around the transformers subclass."""
     qwenvl_cfg = config.framework.qwenvl
     variant = qwenvl_cfg.get("vlm_variant", None)
     base_vlm = str(qwenvl_cfg.base_vlm)
