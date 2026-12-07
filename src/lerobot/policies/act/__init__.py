@@ -13,14 +13,7 @@
 # limitations under the License.
 
 from .configuration_act import ACTConfig
-
-try:
-    from .modeling_act import ACTPolicy
-    from .processor_act import make_act_pre_post_processors
-except Exception:
-    # Transformers 5.3 (the Qwen3.5 stack) does not ship every symbol newer
-    # policies import. Config registration must still succeed.
-    ACTPolicy = None
-    make_act_pre_post_processors = None
+from .modeling_act import ACTPolicy
+from .processor_act import make_act_pre_post_processors
 
 __all__ = ["ACTConfig", "ACTPolicy", "make_act_pre_post_processors"]

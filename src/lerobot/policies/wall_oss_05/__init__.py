@@ -17,12 +17,7 @@
 """Wall-OSS-0.5 policy integration."""
 
 from .configuration_wall_oss_05 import WallOSS05Config
-
-try:
-    from .modeling_wall_oss_05 import WallOSS05Policy
-    from .processor_wall_oss_05 import make_wall_oss_05_pre_post_processors
-except Exception:
-    WallOSS05Policy = None
-    make_wall_oss_05_pre_post_processors = None
+from .modeling_wall_oss_05 import WallOSS05Policy
+from .processor_wall_oss_05 import make_wall_oss_05_pre_post_processors
 
 __all__ = ["WallOSS05Config", "WallOSS05Policy", "make_wall_oss_05_pre_post_processors"]

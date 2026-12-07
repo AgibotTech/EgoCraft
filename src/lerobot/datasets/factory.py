@@ -117,29 +117,6 @@ def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | StreamingLeRobotD
     Returns:
         LeRobotDataset | StreamingLeRobotDataset: a StreamingLeRobotDataset when `cfg.dataset.streaming` is set.
     """
-    roots = getattr(cfg.trainable_config, "robocasa365_dataset_roots", ())
-    if roots:
-        if (
-            getattr(cfg.trainable_config, "embodiment", None) != "robocasa365"
-            or cfg.dataset.streaming
-            or cfg.dataset.eval_split
-            or cfg.dataset.episodes is not None
-            or cfg.dataset.exclude_episodes
-            or cfg.dataset.image_transforms.enable
-            or cfg.trainable_config.chunk_size != 30
-            or tuple(cfg.trainable_config.observation_history_offsets) != (-6, -4, -2, 0)
-            or cfg.trainable_config.scheduler_accumulation_steps
-            != cfg.accelerator.gradient_accumulation.steps
-        ):
-            raise ValueError(
-                "Frozen RoboCasa365 requires map-style full views and policy-owned augmentation."
-            )
-        from lerobot.policies.ego_qwen.robocasa365_dataset import FrozenRoboCasa365Dataset
-
-        return FrozenRoboCasa365Dataset(
-            roots, video_backend=cfg.dataset.video_backend, tolerance_s=cfg.tolerance_s
-        )
-
     # On the "gpu" backend the workers only decode; lerobot-train augments each batch on the policy device.
     image_transforms_cfg = cfg.dataset.image_transforms
     image_transforms = (

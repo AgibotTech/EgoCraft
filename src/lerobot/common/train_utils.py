@@ -41,11 +41,7 @@ from huggingface_hub import (
     snapshot_download,
 )
 from huggingface_hub.errors import HFValidationError, OfflineModeIsEnabled
-
-try:
-    from huggingface_hub.utils import httpx
-except ImportError:  # huggingface_hub 1.29 does not re-export httpx
-    import httpx
+from huggingface_hub.utils import httpx
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 

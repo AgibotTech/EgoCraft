@@ -14,13 +14,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""EgoQwen policy package.
+"""EgoCraft policy package.
 
 The factory loads modeling lazily. This re-export is for callers.
 """
 
-from .configuration_ego_qwen import EgoQwenConfig
-from .modeling_ego_qwen import EgoQwenPolicy
-from .processor_ego_qwen import make_egoqwen_pre_post_processors
+from .configuration_ego_craft import EgoCraftConfig
+from .modeling_ego_craft import EgoCraftPolicy
+from .processor_ego_craft import make_egocraft_pre_post_processors
 
-__all__ = ["EgoQwenConfig", "EgoQwenPolicy", "make_egoqwen_pre_post_processors"]
+__all__ = ["EgoCraftConfig", "EgoCraftPolicy", "make_egocraft_pre_post_processors"]

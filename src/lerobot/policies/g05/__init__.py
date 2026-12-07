@@ -5,12 +5,7 @@
 """OpenGalaxea G0.5 policy integration."""
 
 from .configuration_g05 import G05Config
-
-try:
-    from .modeling_g05 import G05Policy
-    from .processor_g05 import make_g05_pre_post_processors
-except Exception:
-    G05Policy = None
-    make_g05_pre_post_processors = None
+from .modeling_g05 import G05Policy
+from .processor_g05 import make_g05_pre_post_processors
 
 __all__ = ["G05Config", "G05Policy", "make_g05_pre_post_processors"]

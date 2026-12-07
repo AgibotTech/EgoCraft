@@ -15,12 +15,7 @@
 # limitations under the License.
 
 from .configuration_wall_x import WallXConfig
-
-try:
-    from .modeling_wall_x import WallXPolicy
-    from .processor_wall_x import make_wall_x_pre_post_processors
-except Exception:
-    WallXPolicy = None
-    make_wall_x_pre_post_processors = None
+from .modeling_wall_x import WallXPolicy
+from .processor_wall_x import make_wall_x_pre_post_processors
 
 __all__ = ["WallXConfig", "WallXPolicy", "make_wall_x_pre_post_processors"]

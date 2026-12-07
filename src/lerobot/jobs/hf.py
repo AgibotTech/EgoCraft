@@ -39,11 +39,7 @@ from huggingface_hub import (
     run_job,
     upload_file,
 )
-
-try:
-    from huggingface_hub.utils import httpx
-except ImportError:  # huggingface_hub 1.29 does not re-export httpx
-    import httpx
+from huggingface_hub.utils import httpx
 
 from lerobot.common.train_utils import push_checkpoint_to_hub
 from lerobot.configs import parser
