@@ -130,10 +130,10 @@ class Qwen35VLBackbone(Qwen3_5ForConditionalGeneration):
 class QwenVLInterface(nn.Module):
     """Holds the Qwen3.5-VL model (``.model``) and builds its inputs from images and prompts."""
 
-    def __init__(self, model_name: str, attn_implementation: str):
+    def __init__(self, model_name: str, attn_implementation: str, dtype: torch.dtype = torch.float32):
         super().__init__()
         self.model = Qwen35VLBackbone.from_pretrained(
-            model_name, attn_implementation=attn_implementation, dtype=torch.bfloat16
+            model_name, attn_implementation=attn_implementation, dtype=dtype
         )
         self.processor = AutoProcessor.from_pretrained(model_name)
         self.processor.tokenizer.padding_side = "left"
@@ -636,7 +636,9 @@ class EgoCraftModel(nn.Module):
     def __init__(self, config: EgoCraftConfig):
         super().__init__()
         self.config = config
-        self.qwen_vl_interface = QwenVLInterface(config.qwen_model_name, config.attn_implementation)
+        self.qwen_vl_interface = QwenVLInterface(
+            config.qwen_model_name, config.attn_implementation, dtype=config.dtype or torch.float32
+        )
         self._target_encoder = DINOv3GoalEncoder(config.dino_model_name, image_size=config.goal_image_size)
         self.action_model = LayerwiseFlowMatchingHead(
             vlm_hidden_dim=self.qwen_vl_interface.hidden_size,
