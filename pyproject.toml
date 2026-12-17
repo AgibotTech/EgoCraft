@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "egocraft"
+version = "0.1.0"
+description = "EgoCraft: a Qwen3.5-VL vision-language-action model with a layerwise flow-matching action expert."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [{ name = "The EgoCraft Authors" }]
+dependencies = [
+    "torch>=2.7",
+    "transformers>=5.22.0,<5.23.0",
+    "diffusers>=0.38.0,<0.40.0",
+    "lerobot>=0.7.0",
+    "numpy",
+    "scipy",
+    "pillow",
+    "pyyaml",
+    "safetensors",
+    "msgpack",
+    "websockets>=13",
+]
+
+[project.optional-dependencies]
+# Fast Qwen3.5 linear attention; without it training runs out of memory and is ~50x slower.
+kernels = ["flash-linear-attention==0.5.1", "fla-core==0.5.1", "tilelang"]
+wandb = ["wandb"]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+egocraft-train = "egocraft.training.train:main"
+egocraft-serve = "egocraft.serving.server:main"
+
+[tool.setuptools.packages.find]
+include = ["egocraft*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "W"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
